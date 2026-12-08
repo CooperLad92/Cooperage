@@ -399,9 +399,9 @@
       <div id="map"></div>
       <div id="crosshair-hint">CLICK MAP TO PLACE ASSET</div>
       <div id="signal-legend" style="display:none;">
-        <div class="legend-title">Predicted signal (radio, relative)</div>
+        <div class="legend-title">Predicted signal (radio)</div>
         <div class="legend-bar"></div>
-        <div class="legend-labels"><span>Weak / at range limit</span><span>Strong</span></div>
+        <div class="legend-labels"><span>Just in range</span><span>+40 dB margin</span></div>
       </div>
     </div>
 
@@ -718,8 +718,60 @@ function maxRangeKm(p){
   const exponent = (eirp - threshold - 32.44 - 20*Math.log10(freqMHz)) / 20;
   const d = Math.pow(10, exponent);
   const fsplRange = Math.max(0.5, Math.min(d, 400)); // clamp to sane demo bounds
-  const horizon = radioHorizonKm(p.heightAglM!=null?p.heightAglM:2, 2);
-  return Math.min(fsplRange, horizon);
+  // Flat-ground estimate (no hills either side): the larger of free-space and
+  // plane-earth loss sets the range. Terrain-aware reach is computed per cell
+  // by the heatmap and can be much further from high ground.
+  const allowed = eirp + (p.antGainDbi||0) - (p.cableLossDb||0) - threshold; // same radio at the far end
+  const h = p.heightAglM!=null?p.heightAglM:2;
+  const peRange = planeEarthRangeKm(allowed, h, 2);
+  return Math.max(0.5, Math.min(fsplRange, peRange));
+}
+/* Plane-earth (two-ray) ground-wave loss: L = 40log10(d_m) - 20log10(h1) - 20log10(h2).
+   At VHF/UHF with low antennas this, not free-space loss, is what limits range. */
+function planeEarthLossDb(dKm, h1, h2){
+  return 40*Math.log10(Math.max(dKm,0.01)*1000) - 20*Math.log10(Math.max(h1,0.5)) - 20*Math.log10(Math.max(h2,0.5));
+}
+function planeEarthRangeKm(allowedLossDb, h1, h2){
+  return Math.pow(10, (allowedLossDb + 20*Math.log10(Math.max(h1,0.5)) + 20*Math.log10(Math.max(h2,0.5)))/40) / 1000;
+}
+/* Shared link prediction used by BOTH the radio heatmap and route checking, so
+   the colour on the map and green/red on a route always come from the same maths.
+   Path loss = max(free-space, plane-earth using heights above the mean terrain
+   along the path) + single knife-edge diffraction over the worst obstruction
+   (earth curvature included). */
+function predictLinkDbm(o){
+  const lambda_m = 300/o.freqMHz;
+  const txH = o.txGround + o.txAgl, rxH = o.rxGround + o.rxAgl;
+  const mids = o.midGrounds, N = mids.length + 1;
+  let worstV = -999, sum = o.txGround + o.rxGround;
+  for (let s=1; s<N; s++){
+    const g = mids[s-1]; sum += g;
+    const t = s/N;
+    const losH = txH + (rxH-txH)*t;
+    const d1 = o.dKm*t, d2 = o.dKm*(1-t);
+    const h_m = (g + curvatureBulgeM(d1,d2)) - losH;
+    const v = h_m*Math.sqrt((2/lambda_m)*(1/(d1*1000)+1/(d2*1000)));
+    if (v > worstV) worstV = v;
+  }
+  const meanGround = sum/(N+1);
+  const hTxEff = Math.max(o.txAgl, txH - meanGround);
+  const hRxEff = Math.max(o.rxAgl, rxH - meanGround);
+  const diffLoss = worstV > -0.78 ? (6.9 + 20*Math.log10(Math.sqrt((worstV-0.1)*(worstV-0.1)+1) + worstV - 0.1)) : 0;
+  const pathLoss = Math.max(fsplDb(o.dKm, o.freqMHz), planeEarthLossDb(o.dKm, hTxEff, hRxEff));
+  return o.eirp - pathLoss - Math.max(0, diffLoss);
+}
+/* Generous outer bound for where a radio COULD reach: used only to size the
+   search area, the real edge comes from predictLinkDbm per cell. Assumes the
+   antenna's full height above sea level counts and the receiver sits 30 m
+   proud of its surroundings, then caps at the smooth-earth horizon. */
+function radioSearchRangeKm(eirp, freqMHz, thresholdDbm, txAgl, txGround, rxAgl){
+  const allowed = eirp - thresholdDbm;
+  const fs = Math.pow(10, (allowed - 32.44 - 20*Math.log10(freqMHz))/20);
+  const hTx = txAgl + Math.max(0, txGround);
+  const hRx = rxAgl + 30;
+  const pe = planeEarthRangeKm(allowed, hTx, hRx);
+  const hz = radioHorizonKm(hTx, hRx);
+  return Math.max(1, Math.min(fs, pe, hz, 150));
 }
 function rangeKmFromJammer(node){
   const base = Math.max(1, Math.sqrt(node.powerW) * 2.1); // simplified: grows with sqrt(power), demo purposes only
@@ -984,6 +1036,15 @@ async function computeRouteCoverage(latlngs, vehicleProfile, statusCallback){
   const covered = samplePts.map(function(){ return false; });
   if (fixedRadios.length===0) return { samplePts, covered, total, fixedRadioCount:0 };
 
+  const vehAgl = vehicleProfile.heightAglM!=null ? vehicleProfile.heightAglM : 2.5;
+  const vehicleThresholdBase = vehicleProfile.rxSensitivityDbm + vehicleProfile.fadeMarginDb
+    - vehicleProfile.antGainDbi + vehicleProfile.cableLossDb; // fold vehicle's own antenna/cable into the effective threshold
+  // Outer bound per radio, only to skip pairs that can't possibly link (saves terrain lookups).
+  const radioGrounds = await batchElevations(fixedRadios.map(function(r){ return {lat:r.lat,lng:r.lng}; }));
+  const searchKm = fixedRadios.map(function(r, ri){
+    return radioSearchRangeKm(eirpDbm(r), r.freqMHz, vehicleThresholdBase, r.heightAglM!=null?r.heightAglM:2, radioGrounds[ri], vehAgl);
+  });
+
   const allPts = [];
   const sampleIdx = samplePts.map(function(p){ allPts.push({lat:p[0],lng:p[1]}); return allPts.length-1; });
   const radioGroundIdx = fixedRadios.map(function(r){ allPts.push({lat:r.lat,lng:r.lng}); return allPts.length-1; });
@@ -991,6 +1052,7 @@ async function computeRouteCoverage(latlngs, vehicleProfile, statusCallback){
   fixedRadios.forEach(function(radio, ri){
     linkMidStart.push([]);
     samplePts.forEach(function(sp){
+      if (haversineKm(radio.lat,radio.lng,sp[0],sp[1]) > searchKm[ri]){ linkMidStart[ri].push(-1); return; }
       const midStart = allPts.length;
       for (let s=1; s<ROUTE_DIFFRACTION_STEPS; s++){
         const t = s/ROUTE_DIFFRACTION_STEPS;
@@ -1003,43 +1065,21 @@ async function computeRouteCoverage(latlngs, vehicleProfile, statusCallback){
   if (statusCallback) statusCallback('Fetching terrain for '+allPts.length+' points\u2026');
   const elevs = await batchElevations(allPts);
 
-  const vehicleThresholdBase = vehicleProfile.rxSensitivityDbm + vehicleProfile.fadeMarginDb
-    - vehicleProfile.antGainDbi + vehicleProfile.cableLossDb; // fold vehicle's own antenna/cable into the effective threshold
-
   fixedRadios.forEach(function(radio, ri){
     const eirp = eirpDbm(radio);
-    const freqMHz = radio.freqMHz;
-    const lambda_m = 300/freqMHz;
     const groundAtRadio = elevs[radioGroundIdx[ri]];
     const radioHeightAgl = radio.heightAglM!=null ? radio.heightAglM : 2;
-    const txHeight = groundAtRadio + radioHeightAgl;
-    // Real physical horizon for this specific link (elevation-aware, same approach
-    // already used for the coverage heatmaps) \u2014 raw FSPL math alone never reaches
-    // zero, it just decays slowly, so without this cap a sensitive receiver shows
-    // "signal" at any distance on paper even though ground-wave VHF/UHF simply
-    // cannot propagate beyond the horizon in reality.
-    const effectiveTxHeight = groundAtRadio + radioHeightAgl;
-    const horizonKm = radioHorizonKm(effectiveTxHeight, vehicleProfile.heightAglM!=null?vehicleProfile.heightAglM:2.5);
     samplePts.forEach(function(sp, si){
       if (covered[si]) return; // already reachable via another radio
-      const dKm = Math.max(haversineKm(radio.lat,radio.lng,sp[0],sp[1]), 0.02);
-      if (dKm > horizonKm) return; // beyond physical horizon \u2014 no ground-wave link is possible here, full stop
-      const groundAtSample = elevs[sampleIdx[si]];
-      const rxHeight = groundAtSample + (vehicleProfile.heightAglM!=null?vehicleProfile.heightAglM:2.5);
       const midStart = linkMidStart[ri][si];
-      let worstV = -999;
-      for (let s=1; s<ROUTE_DIFFRACTION_STEPS; s++){
-        const ground = elevs[midStart + s - 1];
-        const t = s/ROUTE_DIFFRACTION_STEPS;
-        const losH = txHeight + (rxHeight-txHeight)*t;
-        const d1 = dKm*t, d2 = dKm*(1-t);
-        const bulge = curvatureBulgeM(d1,d2);
-        const h_m = (ground+bulge) - losH;
-        const v = h_m*Math.sqrt((2/lambda_m)*(1/(d1*1000)+1/(d2*1000)));
-        if (v>worstV) worstV=v;
-      }
-      const diffLoss = worstV>-0.78 ? (6.9+20*Math.log10(Math.sqrt((worstV-0.1)*(worstV-0.1)+1)+worstV-0.1)) : 0;
-      const prx = eirp - fsplDb(dKm,freqMHz) - Math.max(0,diffLoss);
+      if (midStart < 0) return; // outside this radio's possible reach
+      const dKm = Math.max(haversineKm(radio.lat,radio.lng,sp[0],sp[1]), 0.02);
+      const prx = predictLinkDbm({
+        eirp, freqMHz: radio.freqMHz, dKm,
+        txGround: groundAtRadio, txAgl: radioHeightAgl,
+        rxGround: elevs[sampleIdx[si]], rxAgl: vehAgl,
+        midGrounds: elevs.slice(midStart, midStart + ROUTE_DIFFRACTION_STEPS - 1)
+      });
       if (prx >= vehicleThresholdBase) covered[si] = true;
     });
   });
@@ -1218,7 +1258,7 @@ document.getElementById('btn-plan-route').addEventListener('click', function(){
   planRoute();
 });
 
-async function computeContinuousHeatmap(node, maxRangeKm_, link){
+async function computeContinuousHeatmap(node, maxRangeKm_, link, gridSize){
   const heightAgl = link.heightAgl!=null ? link.heightAgl : (node.heightAglM!=null?node.heightAglM:2);
   const rxAssumedHeight = link.targetHeight!=null ? link.targetHeight : 2;
   const eirp = link.eirp;
@@ -1228,7 +1268,9 @@ async function computeContinuousHeatmap(node, maxRangeKm_, link){
   const latHalf = maxRangeKm_ / 111.32;
   const lngHalf = maxRangeKm_ / (111.32 * Math.max(0.15, Math.cos(toRad(node.lat))));
   const bounds = { latMin:node.lat-latHalf, latMax:node.lat+latHalf, lngMin:node.lng-lngHalf, lngMax:node.lng+lngHalf };
-  const n = VIEWSHED_GRID;
+  const n = gridSize || VIEWSHED_GRID;
+  const groundModel = link.model === 'ground';
+  let maxCoveredKm = 0;
   const EDGE_FADE_FRAC = 0.20; // outer 20% of the radius softens toward transparent
   const cellMeta = [];
   const allPts = [{lat:node.lat,lng:node.lng}];
@@ -1260,6 +1302,21 @@ async function computeContinuousHeatmap(node, maxRangeKm_, link){
     if (!meta.inRange) continue;
     const dKm = Math.max(meta.dKm, 0.02);
     const groundAtTarget = elevs[meta.sampleStart + VIEWSHED_RAY_STEPS - 1];
+    if (groundModel){
+      // Radios: no fixed radius, no distance fade. A cell is coloured only if the
+      // predicted signal actually closes the link, however far out that is.
+      const prxG = predictLinkDbm({
+        eirp, freqMHz, dKm,
+        txGround: groundAtNode, txAgl: heightAgl,
+        rxGround: groundAtTarget, rxAgl: rxAssumedHeight,
+        midGrounds: elevs.slice(meta.sampleStart, meta.sampleStart + VIEWSHED_RAY_STEPS - 1)
+      });
+      if (prxG < threshold) continue;
+      dbmGrid[i] = prxG;
+      fadeGrid[i] = 1;
+      if (dKm > maxCoveredKm) maxCoveredKm = dKm;
+      continue;
+    }
     const rxHeight = groundAtTarget + rxAssumedHeight;
     let worstV = -999;
     for (let s=1; s<VIEWSHED_RAY_STEPS; s++){
@@ -1286,10 +1343,14 @@ async function computeContinuousHeatmap(node, maxRangeKm_, link){
     if (prx < actualMin) actualMin = prx;
     if (prx > actualMax) actualMax = prx;
   }
+  if (groundModel){
+    // Absolute scale: blue = just closing the link, red = 40 dB+ of margin.
+    return { bounds, gridSize:n, dbm:dbmGrid, fade:fadeGrid, floorDbm:threshold, ceilDbm:threshold+40, maxCoveredKm };
+  }
   let floorDbm = isFinite(actualMin) ? actualMin : threshold;
   let ceilDbm = isFinite(actualMax) ? actualMax : threshold+12;
   if (ceilDbm - floorDbm < 12){ const mid=(ceilDbm+floorDbm)/2; floorDbm=mid-6; ceilDbm=mid+6; }
-  return { bounds, gridSize:n, dbm:dbmGrid, fade:fadeGrid, floorDbm, ceilDbm };
+  return { bounds, gridSize:n, dbm:dbmGrid, fade:fadeGrid, floorDbm, ceilDbm, maxCoveredKm };
 }
 
 /* Cheap, synchronous re-bake of the cached grid into a canvas \u2014 used both for
@@ -1371,9 +1432,10 @@ function scheduleCoverageCompute(node){
       const effectiveHeight = heightAgl + Math.max(0, groundElevAtNode);
       let detailRange, link, monoRgb;
       if (node.type==='radio'){
-        const horizonRange = radioHorizonKm(effectiveHeight, 2);
-        detailRange = Math.min(horizonRange, signalMaxRangeKm(node));
-        link = { freqMHz:node.freqMHz, eirp:eirpDbm(node), thresholdDbm:node.rxSensitivityDbm+node.fadeMarginDb, heightAgl:node.heightAglM, targetHeight:2 };
+        // Far end assumed to be the same radio (its antenna gain/cable loss apply on receive too).
+        const thr = node.rxSensitivityDbm + node.fadeMarginDb - node.antGainDbi + node.cableLossDb;
+        detailRange = radioSearchRangeKm(eirpDbm(node), node.freqMHz, thr, heightAgl, groundElevAtNode, 2);
+        link = { model:'ground', freqMHz:node.freqMHz, eirp:eirpDbm(node), thresholdDbm:thr, heightAgl:node.heightAglM, targetHeight:2 };
         monoRgb = null; // full rainbow signal-strength scale
       } else {
         const targetHeight = node.targetHeightM!=null ? node.targetHeightM : 50;
@@ -1386,8 +1448,23 @@ function scheduleCoverageCompute(node){
         link = { freqMHz:nominalFreq, eirp, thresholdDbm, heightAgl:node.heightAglM, targetHeight };
         monoRgb = hexToRgb(colorFor(node));
       }
-      computeContinuousHeatmap(node, detailRange, link).then(function(hm){
-        if (node._vsGen !== vsGen) return;
+      let job;
+      if (link.model === 'ground'){
+        // Pass 1: coarse scan of the whole possible area to find the real reach.
+        // Pass 2: full-resolution heatmap sized to that reach (plus a margin).
+        const COARSE = 36;
+        job = computeContinuousHeatmap(node, detailRange, link, COARSE).then(function(coarse){
+          if (node._vsGen !== vsGen) return null;
+          const cellKm = 2*detailRange/COARSE;
+          const fineR = Math.max(1, Math.min(detailRange, coarse.maxCoveredKm + 2*cellKm));
+          return computeContinuousHeatmap(node, fineR, link, VIEWSHED_GRID);
+        });
+      } else {
+        job = computeContinuousHeatmap(node, detailRange, link);
+      }
+      job.then(function(hm){
+        if (!hm || node._vsGen !== vsGen) return;
+        if (link.model === 'ground'){ node._reachKm = hm.maxCoveredKm; node._fallbackRangeKm = Math.max(0.5, hm.maxCoveredKm); }
         node._heatmapGrid = hm;
         node._heatmapMonoRgb = monoRgb;
         node._viewshedBounds = hm.bounds;
@@ -1973,7 +2050,8 @@ function renderInspector(){
     body.appendChild(sectionLabel('Prediction'));
     const range = maxRangeKm(node);
     const horizon = radioHorizonKm(node.heightAglM, 2);
-    body.appendChild(readout('Predicted max range', range.toFixed(1)+' km', true));
+    body.appendChild(readout('Range over flat ground', range.toFixed(1)+' km', true));
+    body.appendChild(readout('Terrain-based reach (heatmap)', node._reachKm!=null ? node._reachKm.toFixed(1)+' km' : 'calculating\u2026'));
     body.appendChild(readout('Radio horizon (this mast height)', horizon.toFixed(1)+' km'));
     body.appendChild(readout('EIRP', (10*Math.log10(node.powerW*1000)+node.antGainDbi-node.cableLossDb).toFixed(1)+' dBm'));
   } else if (node.type==='radar'){
