@@ -58,24 +58,75 @@
   .mobile-only{display:none;}
   #drawer-backdrop{display:none;}
 
-  @media (max-width:800px){
-    #coords{display:none;}
-    .mobile-only{display:inline-flex;align-items:center;justify-content:center;}
-    #leftrail, #rightpanel{
-      position:fixed;top:52px;bottom:0;width:84vw;max-width:320px;z-index:1500;
-      transition:transform .25s ease;box-shadow:0 0 24px rgba(0,0,0,.65);
-    }
-    #leftrail{left:0;transform:translateX(-101%);}
-    #leftrail.open{transform:translateX(0);}
-    #rightpanel{right:0;transform:translateX(101%);}
-    #rightpanel.open{transform:translateX(0);}
-    #mapwrap{width:100%;}
-    #drawer-backdrop{
-      display:block;position:fixed;top:52px;left:0;right:0;bottom:0;
-      background:rgba(0,0,0,0);pointer-events:none;transition:background .25s ease;z-index:1400;
-    }
-    #drawer-backdrop.show{background:rgba(0,0,0,.5);pointer-events:auto;}
+  /* ---------- Mobile layout (body.m-ui) ----------
+     Switched on automatically on phones, or forced on/off from
+     Interface in the left menu. Desktop layout is untouched. */
+  :root{--hdr-h:104px;}
+  .fab-stack{display:none;}
+  body.m-ui .mobile-only{display:inline-flex;align-items:center;justify-content:center;}
+  body.m-ui .desktop-only{display:none !important;}
+  body.m-ui #topbar{height:auto;flex:0 0 auto;flex-wrap:wrap;gap:8px;padding:8px 10px 6px;}
+  body.m-ui #logo{order:1;flex:1 1 auto;justify-content:center;font-size:19px;}
+  body.m-ui #logo .sub, body.m-ui .topdivider, body.m-ui #coords{display:none;}
+  body.m-ui #btn-layers-toggle{order:0;}
+  body.m-ui #btn-inspector-toggle{order:2;}
+  body.m-ui #btn-layers-toggle, body.m-ui #btn-inspector-toggle{font-size:20px;min-width:48px;min-height:44px;padding:0 10px;}
+  body.m-ui #modebar{order:3;flex:1 1 100%;gap:8px;padding-bottom:2px;}
+  body.m-ui .mode-btn{font-size:13.5px;padding:10px 14px;min-height:44px;}
+  body.m-ui #leftrail, body.m-ui #rightpanel{
+    position:fixed;top:var(--hdr-h);bottom:0;width:92vw;max-width:440px;z-index:1500;
+    transition:transform .25s ease;box-shadow:0 0 24px rgba(0,0,0,.65);
   }
+  body.m-ui #leftrail{left:0;transform:translateX(-101%);}
+  body.m-ui #leftrail.open{transform:translateX(0);}
+  body.m-ui #rightpanel{right:0;transform:translateX(101%);}
+  body.m-ui #rightpanel.open{transform:translateX(0);}
+  body.m-ui #mapwrap{width:100%;}
+  body.m-ui #drawer-backdrop{
+    display:block;position:fixed;top:var(--hdr-h);left:0;right:0;bottom:0;
+    background:rgba(0,0,0,0);pointer-events:none;transition:background .25s ease;z-index:1400;
+  }
+  body.m-ui #drawer-backdrop.show{background:rgba(0,0,0,.5);pointer-events:auto;}
+  /* bigger, finger-sized controls and readable text inside the drawers */
+  body.m-ui .rail-section{padding:16px;}
+  body.m-ui .rail-title{font-size:12.5px;margin-bottom:12px;}
+  body.m-ui .layer-row{font-size:15.5px;padding:9px 0;gap:12px;}
+  body.m-ui .layer-row input[type=checkbox]{width:22px;height:22px;}
+  body.m-ui .layer-swatch{width:13px;height:13px;}
+  body.m-ui .asset-btn{font-size:15.5px;padding:13px 12px;margin-bottom:8px;}
+  body.m-ui .asset-btn small{font-size:12.5px;}
+  body.m-ui .asset-cat{font-size:11.5px;margin:14px 0 6px;}
+  body.m-ui .field{margin-bottom:14px;}
+  body.m-ui .field label{font-size:12.5px;margin-bottom:6px;}
+  body.m-ui .field input[type=text], body.m-ui .field input[type=number], body.m-ui .field select,
+  body.m-ui #leftrail input[type=text], body.m-ui #leftrail input[type=number], body.m-ui #leftrail select{font-size:16px !important;padding:10px !important;min-height:46px;}
+  body.m-ui .field .rangeval{font-size:13.5px;}
+  body.m-ui .field input[type=range]{height:30px;}
+  body.m-ui .btn{font-size:14px;padding:12px;min-height:46px;}
+  body.m-ui .readout{font-size:14px;padding:8px 0;}
+  body.m-ui .rp-tab{font-size:12.5px;padding:15px 4px;}
+  body.m-ui #rp-body{padding:16px;font-size:15px;}
+  body.m-ui .saved-route-item{padding:12px;}
+  body.m-ui .saved-route-item .sr-name{font-size:15.5px;}
+  body.m-ui .saved-route-item .sr-stats{font-size:13px;}
+  body.m-ui .saved-route-item .sr-actions button{font-size:12.5px;padding:10px 12px;min-height:40px;}
+  body.m-ui .saved-route-item input[type=checkbox]{width:22px;height:22px;}
+  body.m-ui #leftrail [style*="font-size:9"], body.m-ui #leftrail [style*="font-size:10"], body.m-ui #leftrail [style*="font-size:11"],
+  body.m-ui #rightpanel [style*="font-size:9"], body.m-ui #rightpanel [style*="font-size:10"], body.m-ui #rightpanel [style*="font-size:11"]{font-size:13.5px !important;line-height:1.5 !important;}
+  body.m-ui .leaflet-control-zoom a{width:46px !important;height:46px !important;line-height:46px !important;font-size:24px !important;}
+  body.m-ui .leaflet-tooltip{font-size:13.5px;}
+  body.m-ui .leaflet-popup-content{font-size:14.5px;}
+  body.m-ui #crosshair-hint{font-size:13px;padding:9px 14px;white-space:nowrap;}
+  body.m-ui #toast{font-size:14px;bottom:96px;max-width:90vw;text-align:center;}
+  body.m-ui #signal-legend{bottom:34px;}
+  body.m-ui .fab-stack{display:flex;flex-direction:column;gap:12px;position:absolute;right:12px;bottom:34px;z-index:950;}
+  .fab{
+    width:58px;height:58px;border-radius:50%;border:1px solid var(--line);background:rgba(17,22,22,.94);
+    color:var(--text);font-family:var(--mono);font-size:11px;letter-spacing:.5px;display:flex;flex-direction:column;
+    align-items:center;justify-content:center;gap:1px;box-shadow:0 2px 10px rgba(0,0,0,.6);cursor:pointer;
+  }
+  .fab .ico{font-size:22px;line-height:1;}
+  .fab.on{background:var(--scan);color:#0a0d0d;border-color:var(--scan);}
 
   /* ---------- Layout ---------- */
   #main{flex:1;display:flex;min-height:0;position:relative;}
@@ -267,6 +318,16 @@
   <div id="main">
     <div id="leftrail">
       <div class="rail-section">
+        <div class="rail-title">Interface</div>
+        <div class="field" style="margin-bottom:0;">
+          <select id="ui-mode-select">
+            <option value="auto">Auto (phone gets mobile layout)</option>
+            <option value="mobile">Mobile layout</option>
+            <option value="desktop">Desktop layout</option>
+          </select>
+        </div>
+      </div>
+      <div class="rail-section">
         <div class="rail-title">Basemap</div>
         <div class="field" style="margin-bottom:0;">
           <select id="basemap-select">
@@ -408,6 +469,10 @@
     <div id="mapwrap">
       <div id="map"></div>
       <div id="crosshair-hint">CLICK MAP TO PLACE ASSET</div>
+      <div class="fab-stack">
+        <button class="fab" id="fab-live" title="Live link lines"><span class="ico">&#8916;</span>LINKS</button>
+        <button class="fab" id="fab-locate" title="Centre on me and follow"><span class="ico">&#9678;</span>ME</button>
+      </div>
       <div id="signal-legend" style="display:none;">
         <div class="legend-title">Predicted signal (radio)</div>
         <div class="legend-bar"></div>
@@ -1903,7 +1968,57 @@ async function computeLOS(a,b, freqGHz, heightA, heightB){
 const leftrailEl = document.getElementById('leftrail');
 const rightpanelEl = document.getElementById('rightpanel');
 const backdropEl = document.getElementById('drawer-backdrop');
-function isMobile(){ return window.innerWidth <= 800; }
+function isMobile(){ return document.body.classList.contains('m-ui'); }
+const UI_KEY = 'cooperage-ui-mode';
+function uiPref(){ return safeLocalStorageGet(UI_KEY) || 'auto'; }
+function wantsMobileUi(pref){
+  if (pref==='mobile') return true;
+  if (pref==='desktop') return false;
+  const coarse = window.matchMedia && window.matchMedia('(pointer:coarse)').matches;
+  return window.innerWidth <= 900 || (coarse && Math.min(screen.width, screen.height) <= 600);
+}
+function syncHeaderHeight(){
+  const h = document.getElementById('topbar').offsetHeight;
+  document.documentElement.style.setProperty('--hdr-h', h+'px');
+  map.invalidateSize();
+  if (typeof resizeOverlay==='function'){ resizeOverlay(); scheduleRedraw(); }
+}
+function applyUiMode(){
+  const m = wantsMobileUi(uiPref());
+  const was = document.body.classList.contains('m-ui');
+  document.body.classList.toggle('m-ui', m);
+  if (!m) closeDrawers();
+  const sel = document.getElementById('ui-mode-select'); if (sel) sel.value = uiPref();
+  requestAnimationFrame(syncHeaderHeight);
+  return was !== m;
+}
+document.getElementById('ui-mode-select').addEventListener('change', function(e){
+  safeLocalStorageSet(UI_KEY, e.target.value==='auto' ? '' : e.target.value);
+  applyUiMode();
+  toast(isMobile() ? 'Mobile layout on' : 'Desktop layout on');
+});
+window.addEventListener('resize', function(){ applyUiMode(); });
+window.addEventListener('orientationchange', function(){ setTimeout(applyUiMode, 250); });
+applyUiMode();
+
+/* Map buttons (mobile): follow-me and live link lines */
+let followMe = false, centreOnNextFix = false;
+function setFollowMe(on){
+  followMe = on;
+  document.getElementById('fab-locate').classList.toggle('on', on);
+}
+document.getElementById('fab-locate').addEventListener('click', function(){
+  if (followMe){ setFollowMe(false); return; }
+  setFollowMe(true);
+  if (typeof userPosition!=='undefined' && userPosition) map.setView([userPosition.lat,userPosition.lng], Math.max(map.getZoom(), 13));
+  else { centreOnNextFix = true; startGpsWatch(); toast('Waiting for GPS\u2026'); }
+});
+map.on('dragstart', function(){ if (followMe) setFollowMe(false); });
+document.getElementById('fab-live').addEventListener('click', function(){ setLiveLinks(!liveLinksOn); });
+/* picking an asset from the library closes the menu so you can see it on the map */
+leftrailEl.addEventListener('click', function(e){
+  if (isMobile() && e.target.closest('.asset-btn')) setTimeout(closeDrawers, 0);
+});
 function closeDrawers(){
   leftrailEl.classList.remove('open');
   rightpanelEl.classList.remove('open');
@@ -1920,7 +2035,7 @@ backdropEl.addEventListener('click', closeDrawers);
 function openInspectorOnMobile(){ if (isMobile()){ closeDrawers(); rightpanelEl.classList.add('open'); backdropEl.classList.add('show'); } }
 
 /* ---------------- UI: mode switching ---------------- */
-document.querySelectorAll('.mode-btn').forEach(function(btn){
+document.querySelectorAll('.mode-btn[data-mode]').forEach(function(btn){
   btn.addEventListener('click', function(){
     mode = btn.dataset.mode;
     document.querySelectorAll('.mode-btn').forEach(function(b){ b.classList.toggle('active', b===btn); });
@@ -2758,6 +2873,8 @@ function liveLinkPos(){ return userPosition || liveTestPos; }
 function setLiveLinks(on){
   liveLinksOn = on;
   const chk = document.getElementById('chk-live-links'); if (chk) chk.checked = on;
+  const fab = document.getElementById('fab-live'); if (fab) fab.classList.toggle('on', on);
+  if (on && isMobile()) toast('Live link lines on');
   if (!on){ liveLinkLayer.clearLayers(); liveLinkResults = []; setLiveLinkStatus(''); return; }
   if (!userPosition) startGpsWatch();
   if (!liveLinkPos()) setLiveLinkStatus('Waiting for GPS\u2026 (or use \u201CTest from a map point\u201D)');
@@ -2895,6 +3012,8 @@ function startGpsWatch(){
     }
     updateAlignment();
     if (liveLinksOn) updateLiveLinks();
+    if (centreOnNextFix){ centreOnNextFix = false; map.setView([userPosition.lat,userPosition.lng], Math.max(map.getZoom(), 13)); }
+    else if (followMe) map.panTo([userPosition.lat,userPosition.lng], { animate:true });
     if (currentRightTab==='align') renderAlignTowerList();
     if (pendingGpsOriginRequest){ pendingGpsOriginRequest = false; setRouteOrigin(userPosition, 'My GPS position'); }
   }, function(err){
