@@ -347,6 +347,16 @@
       </div>
 
       <div class="rail-section">
+        <div class="rail-title">Live link lines</div>
+        <div style="font-size:10.5px;color:var(--muted);line-height:1.5;margin-bottom:8px;">
+          Dashed line from your GPS position to every fixed radio you should reach right now, using the vehicle radio profile below as your set. Works with or without a route.
+        </div>
+        <label class="layer-row"><input type="checkbox" id="chk-live-links"><span class="layer-swatch" style="background:#ffffff;"></span>Show live link lines</label>
+        <button class="btn" id="btn-live-test" style="margin-top:6px;">Test from a map point (no GPS)</button>
+        <div id="live-links-status" style="font-size:10.5px;color:var(--muted);margin-top:6px;line-height:1.5;"></div>
+      </div>
+
+      <div class="rail-section">
         <div class="rail-title">Route planning</div>
         <div class="field">
           <label>Origin</label>
@@ -1003,7 +1013,16 @@ function knifeEdgeDiffractionDb(h_m, d1_m, d2_m, lambda_m){
    loss) rather than a generic assumption.
    ========================================================================= */
 const ROUTE_TARGET_SAMPLES = 350;
-const ROUTE_DIFFRACTION_STEPS = 4;
+/* Distinct colour per fixed radio ("net") so routes and live link lines show
+   WHICH radio you're on. A colour you set on the radio yourself wins. */
+const NET_PALETTE = ['#4a9edd','#f0a030','#b285e0','#3fc7c0','#e86fb0','#c8d850','#ff7a45','#8fa3ff','#5fd08a','#d9b38c'];
+function netColor(node){
+  if (node.color) return node.color;
+  const radios = nodes.filter(function(n){ return n.type==='radio'; });
+  const i = radios.indexOf(node);
+  return NET_PALETTE[(i<0?0:i) % NET_PALETTE.length];
+}
+const ROUTE_DIFFRACTION_STEPS = 8;
 
 function routeCumulativeDistances(latlngs){
   let total = 0;
@@ -1034,7 +1053,7 @@ async function computeRouteCoverage(latlngs, vehicleProfile, statusCallback){
 
   const fixedRadios = nodes.filter(function(n){ return n.type==='radio'; });
   const covered = samplePts.map(function(){ return false; });
-  if (fixedRadios.length===0) return { samplePts, covered, total, fixedRadioCount:0 };
+  if (fixedRadios.length===0) return { samplePts, covered, total, fixedRadioCount:0, serving:samplePts.map(function(){return null;}), inRange:samplePts.map(function(){return [];}), radioInfo:{} };
 
   const vehAgl = vehicleProfile.heightAglM!=null ? vehicleProfile.heightAglM : 2.5;
   const vehicleThresholdBase = vehicleProfile.rxSensitivityDbm + vehicleProfile.fadeMarginDb
@@ -1065,26 +1084,47 @@ async function computeRouteCoverage(latlngs, vehicleProfile, statusCallback){
   if (statusCallback) statusCallback('Fetching terrain for '+allPts.length+' points\u2026');
   const elevs = await batchElevations(allPts);
 
+  const rx = fixedRadios.map(function(){ return new Float32Array(samplePts.length).fill(-999); });
   fixedRadios.forEach(function(radio, ri){
     const eirp = eirpDbm(radio);
     const groundAtRadio = elevs[radioGroundIdx[ri]];
     const radioHeightAgl = radio.heightAglM!=null ? radio.heightAglM : 2;
     samplePts.forEach(function(sp, si){
-      if (covered[si]) return; // already reachable via another radio
       const midStart = linkMidStart[ri][si];
       if (midStart < 0) return; // outside this radio's possible reach
       const dKm = Math.max(haversineKm(radio.lat,radio.lng,sp[0],sp[1]), 0.02);
-      const prx = predictLinkDbm({
+      rx[ri][si] = predictLinkDbm({
         eirp, freqMHz: radio.freqMHz, dKm,
         txGround: groundAtRadio, txAgl: radioHeightAgl,
         rxGround: elevs[sampleIdx[si]], rxAgl: vehAgl,
         midGrounds: elevs.slice(midStart, midStart + ROUTE_DIFFRACTION_STEPS - 1)
       });
-      if (prx >= vehicleThresholdBase) covered[si] = true;
     });
   });
 
-  return { samplePts, covered, total, fixedRadioCount: fixedRadios.length };
+  // Which net you'd be on: stay on the current net for as long as it still
+  // closes the link (that's how you'd actually drive it), and only switch to
+  // the strongest available net once you lose it.
+  const serving = [], inRange = [];
+  let cur = -1;
+  for (let si=0; si<samplePts.length; si++){
+    const avail = [];
+    let best = -1;
+    for (let ri=0; ri<fixedRadios.length; ri++){
+      if (rx[ri][si] >= vehicleThresholdBase){
+        avail.push(fixedRadios[ri].id);
+        if (best<0 || rx[ri][si] > rx[best][si]) best = ri;
+      }
+    }
+    if (!(cur>=0 && rx[cur][si] >= vehicleThresholdBase)) cur = best;
+    covered[si] = cur >= 0;
+    serving.push(cur>=0 ? fixedRadios[cur].id : null);
+    inRange.push(avail);
+  }
+  const radioInfo = {};
+  fixedRadios.forEach(function(r){ radioInfo[r.id] = { name:r.name, color:netColor(r) }; });
+
+  return { samplePts, covered, total, fixedRadioCount: fixedRadios.length, serving, inRange, radioInfo };
 }
 function buildRouteSegments(samplePts, covered){
   const segments = [];
@@ -1109,12 +1149,84 @@ function getVehicleProfile(){
     fadeMarginDb: parseFloat(document.getElementById('veh-fade').value)||10
   };
 }
+function routeNetName(route, id){
+  const live = nodes.find(function(n){ return n.id===id; });
+  if (live) return live.name;
+  return (route.radioInfo && route.radioInfo[id]) ? route.radioInfo[id].name : id;
+}
+function routeNetColor(route, id){
+  const live = nodes.find(function(n){ return n.id===id; });
+  if (live) return netColor(live);
+  return (route.radioInfo && route.radioInfo[id]) ? route.radioInfo[id].color : '#5fd08a';
+}
+/* Turn the per-sample serving net into a driver's comms plan:
+   where you start, where to switch and to what, and where you'll have nothing. */
+function buildHandoverPlan(route){
+  const pts = route.samplePts, serving = route.serving || [];
+  const km = [0];
+  for (let i=1;i<pts.length;i++) km.push(km[i-1] + haversineKm(pts[i-1][0],pts[i-1][1],pts[i][0],pts[i][1]));
+  const events = [];
+  let prev;
+  for (let i=0;i<pts.length;i++){
+    const s = serving[i]!==undefined ? serving[i] : null;
+    if (i===0 || s!==prev){
+      let availFromKm = null;
+      if (s && route.inRange){ // how early the new net was already reachable
+        let j = i;
+        while (j>0 && route.inRange[j-1] && route.inRange[j-1].indexOf(s)>=0) j--;
+        if (j < i) availFromKm = km[j];
+      }
+      let kind = i===0 ? (s ? 'start' : 'start-none') : (s ? (prev ? 'switch' : 'regain') : 'lost');
+      events.push({ idx:i, km:km[i], from: i===0?null:prev, to:s, kind, availFromKm });
+    }
+    prev = s;
+  }
+  return events;
+}
+function handoverText(route, ev){
+  const to = ev.to ? routeNetName(route, ev.to) : null;
+  const from = ev.from ? routeNetName(route, ev.from) : null;
+  if (ev.kind==='start') return 'Start on '+to;
+  if (ev.kind==='start-none') return 'No comms at start';
+  if (ev.kind==='lost') return 'Lose '+from+' \u2014 no comms';
+  if (ev.kind==='regain') return 'Comms back on '+to;
+  let t = 'Lose '+from+' \u2192 switch to '+to;
+  if (ev.availFromKm!=null) t += ' (reachable from km '+ev.availFromKm.toFixed(1)+')';
+  return t;
+}
 function renderRoute(route){
   if (!route.visible) return;
-  const segments = buildRouteSegments(route.samplePts, route.covered);
-  segments.forEach(function(seg){
-    L.polyline(seg.pts, { color: seg.covered ? '#5fd08a' : '#e0524a', weight:4, opacity:.85 }).addTo(routeLayer);
-  });
+  if (route.serving){
+    // colour each stretch by the net you'd be on; red = no comms
+    let start = 0;
+    for (let i=1;i<=route.samplePts.length;i++){
+      if (i===route.samplePts.length || route.serving[i]!==route.serving[start]){
+        const id = route.serving[start];
+        const seg = route.samplePts.slice(start, Math.min(i+1, route.samplePts.length));
+        L.polyline(seg, { color: id ? routeNetColor(route,id) : '#e0524a', weight:5, opacity:.9, dashArray: id ? null : '6 6' })
+          .bindTooltip(id ? 'On '+routeNetName(route,id) : 'No comms')
+          .addTo(routeLayer);
+        start = i;
+      }
+    }
+    buildHandoverPlan(route).forEach(function(ev){
+      if (ev.idx===0) return;
+      const p = route.samplePts[ev.idx];
+      const col = ev.to ? routeNetColor(route, ev.to) : '#e0524a';
+      const label = ev.to ? '\u21C4 '+routeNetName(route, ev.to) : '\u2715 No comms';
+      L.circleMarker(p, { radius:7, color:'#ffffff', weight:2, fillColor:col, fillOpacity:1 })
+        .bindTooltip('<b>km '+ev.km.toFixed(1)+'</b> \u2014 '+handoverText(route, ev), { direction:'top' })
+        .addTo(routeLayer);
+      L.marker(p, { icon: L.divIcon({ className:'', iconSize:[0,0],
+        html:'<div style="transform:translate(10px,-22px);white-space:nowrap;font-family:monospace;font-size:10.5px;background:rgba(10,13,13,.85);color:'+col+';border:1px solid '+col+';padding:1px 5px;border-radius:2px;">'+label+' \u00B7 km '+ev.km.toFixed(1)+'</div>' }), interactive:false })
+        .addTo(routeLayer);
+    });
+  } else {
+    const segments = buildRouteSegments(route.samplePts, route.covered);
+    segments.forEach(function(seg){
+      L.polyline(seg.pts, { color: seg.covered ? '#5fd08a' : '#e0524a', weight:4, opacity:.85 }).addTo(routeLayer);
+    });
+  }
   L.circleMarker([route.origin.lat,route.origin.lng], { radius:6, color:'#0d1212', fillColor:'#4a9edd', fillOpacity:1, weight:2 })
     .bindTooltip('Start: '+route.name).addTo(routeLayer);
   L.circleMarker([route.dest.lat,route.dest.lng], { radius:6, color:'#0d1212', fillColor:'#e0524a', fillOpacity:1, weight:2 })
@@ -1152,6 +1264,22 @@ function renderSavedRoutesList(){
     const stats = document.createElement('div'); stats.className='sr-stats';
     stats.textContent = r.distKm.toFixed(1)+'km \u00B7 '+pct+'% covered \u00B7 '+r.fixedRadioCount+' fixed radio(s)';
     item.appendChild(stats);
+    if (r.serving){
+      const plan = document.createElement('div');
+      plan.style.cssText = 'margin-top:6px;font-size:10.5px;line-height:1.55;font-family:var(--mono);';
+      buildHandoverPlan(r).forEach(function(ev){
+        const row = document.createElement('div');
+        row.style.cssText = 'cursor:pointer;display:flex;gap:6px;align-items:baseline;';
+        const col = ev.to ? routeNetColor(r, ev.to) : '#e0524a';
+        row.innerHTML = '<span style="color:var(--muted);min-width:52px;">km '+ev.km.toFixed(1)+'</span>'+
+          '<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:'+col+';flex:0 0 auto;"></span>'+
+          '<span></span>';
+        row.lastChild.textContent = handoverText(r, ev);
+        row.addEventListener('click', function(){ map.setView(r.samplePts[ev.idx], Math.max(map.getZoom(), 12)); });
+        plan.appendChild(row);
+      });
+      item.appendChild(plan);
+    }
     const actions = document.createElement('div'); actions.className='sr-actions';
     const zoomBtn = document.createElement('button'); zoomBtn.textContent='Zoom';
     zoomBtn.addEventListener('click', function(){ zoomToRoute(r); });
@@ -1160,7 +1288,15 @@ function renderSavedRoutesList(){
       routes = routes.filter(function(x){ return x.id!==r.id; });
       renderAllRoutes(); renderSavedRoutesList();
     });
-    actions.appendChild(zoomBtn); actions.appendChild(delBtn);
+    const recheckBtn = document.createElement('button'); recheckBtn.textContent='Recheck';
+    recheckBtn.title = 'Re-run the comms check against the radios currently placed';
+    recheckBtn.addEventListener('click', async function(){
+      recheckBtn.textContent = '\u2026';
+      const res = await computeRouteCoverage(r.samplePts, getVehicleProfile());
+      r.covered = res.covered; r.serving = res.serving; r.inRange = res.inRange; r.radioInfo = res.radioInfo; r.fixedRadioCount = res.fixedRadioCount;
+      renderAllRoutes(); renderSavedRoutesList(); toast('Route rechecked');
+    });
+    actions.appendChild(zoomBtn); actions.appendChild(recheckBtn); actions.appendChild(delBtn);
     item.appendChild(actions);
     wrap.appendChild(item);
   });
@@ -1216,6 +1352,7 @@ async function planRoute(){
       id:'route'+(routeSeq++), name:name,
       origin:pendingOrigin, dest:pendingDestination,
       samplePts:result.samplePts, covered:result.covered,
+      serving:result.serving, inRange:result.inRange, radioInfo:result.radioInfo,
       distKm:distKm, fixedRadioCount:result.fixedRadioCount,
       visible:true
     };
@@ -1225,7 +1362,10 @@ async function planRoute(){
     const coveredCount = result.covered.filter(Boolean).length;
     const pct = result.samplePts.length ? Math.round(100*coveredCount/result.samplePts.length) : 0;
     if (result.fixedRadioCount===0) statusEl.textContent = 'Route saved \u2014 no fixed radios placed yet, so no coverage to check.';
-    else statusEl.textContent = 'Route saved \u2014 '+pct+'% covered by '+result.fixedRadioCount+' fixed radio(s).';
+    else {
+      const switches = buildHandoverPlan(route).filter(function(e){ return e.kind==='switch'; }).length;
+      statusEl.textContent = 'Route saved \u2014 '+pct+'% covered by '+result.fixedRadioCount+' fixed radio(s), '+switches+' net switch(es). Comms plan is under Saved routes.';
+    }
     document.getElementById('route-name').value = '';
   }catch(err){
     statusEl.textContent = 'Route planning failed: '+err.message;
@@ -1476,6 +1616,7 @@ function scheduleCoverageCompute(node){
   }
 }
 function invalidateCoverage(node){
+  if (typeof liveLinksOn!=='undefined' && liveLinksOn && node.type==='radio') setTimeout(function(){ updateLiveLinks(true); }, 0);
   node._ring = null;
   node._viewshedCanvas = null;
   node._heatmapGrid = null;
@@ -1822,6 +1963,14 @@ function runLOS(){
 
 map.on('click', function(e){
   const lat = e.latlng.lat, lng = e.latlng.lng;
+  if (mode==='live-test'){
+    liveTestPos = { lat, lng };
+    mode = 'select';
+    document.querySelectorAll('.mode-btn').forEach(function(b){ b.classList.toggle('active', b.dataset.mode==='select'); });
+    document.getElementById('crosshair-hint').style.display = 'none';
+    updateLiveLinks(true);
+    return;
+  }
   if (mode==='route-origin'){
     setRouteOrigin({lat,lng}, 'Map point ('+lat.toFixed(4)+', '+lng.toFixed(4)+')');
     mode = 'select';
@@ -2594,6 +2743,103 @@ function renderTowerMarkers(){
 map.on('moveend zoomend', function(){ if (layerVisible.towers) fetchTowersForView(); });
 
 /* =========================================================================
+   LIVE LINK LINES
+   From your current position (GPS, or a test point clicked on the map) to
+   every fixed radio whose predicted signal at your set closes the link, using
+   the same predictLinkDbm maths as the heatmap and route check. The line
+   follows you on every GPS update; the terrain check re-runs when you've
+   moved ~50 m or every 5 s.
+   ========================================================================= */
+var liveLinksOn = false, liveTestPos = null;
+const liveLinkLayer = L.layerGroup().addTo(map);
+let liveLinkResults = [], liveLinkBusy = false, liveLinkPending = false, liveLinkLastPos = null, liveLinkLastTime = 0;
+const LIVE_LINK_STEPS = 12;
+function liveLinkPos(){ return userPosition || liveTestPos; }
+function setLiveLinks(on){
+  liveLinksOn = on;
+  const chk = document.getElementById('chk-live-links'); if (chk) chk.checked = on;
+  if (!on){ liveLinkLayer.clearLayers(); liveLinkResults = []; setLiveLinkStatus(''); return; }
+  if (!userPosition) startGpsWatch();
+  if (!liveLinkPos()) setLiveLinkStatus('Waiting for GPS\u2026 (or use \u201CTest from a map point\u201D)');
+  updateLiveLinks(true);
+}
+function setLiveLinkStatus(html){ const el = document.getElementById('live-links-status'); if (el) el.innerHTML = html; }
+function drawLiveLinks(){
+  liveLinkLayer.clearLayers();
+  const pos = liveLinkPos();
+  if (!liveLinksOn || !pos) return;
+  if (!userPosition && liveTestPos){
+    L.circleMarker([pos.lat,pos.lng], { radius:6, color:'#ffffff', weight:2, fillColor:'#4a9edd', fillOpacity:1 }).bindTooltip('Test position').addTo(liveLinkLayer);
+  }
+  const live = liveLinkResults.filter(function(r){ return nodes.indexOf(r.node)>=0; });
+  live.forEach(function(r, i){
+    const col = netColor(r.node);
+    L.polyline([[pos.lat,pos.lng],[r.node.lat,r.node.lng]], { color:col, weight: i===0?3.5:2.5, opacity:.95, dashArray:'10 8' })
+      .bindTooltip(r.node.name+' \u2014 '+(r.margin>=0?'+':'')+r.margin.toFixed(0)+' dB margin, '+r.dKm.toFixed(1)+' km', { sticky:true })
+      .addTo(liveLinkLayer);
+  });
+  if (live.length===0) setLiveLinkStatus('<span style="color:#e0524a;">\u2715 No fixed radio in range here</span>');
+  else setLiveLinkStatus(live.map(function(r){
+    return '<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:'+netColor(r.node)+';margin-right:5px;"></span>'+
+      r.node.name.replace(/</g,'&lt;')+' <span style="color:var(--muted);">+'+r.margin.toFixed(0)+' dB \u00B7 '+r.dKm.toFixed(1)+' km</span>';
+  }).join('<br>'));
+}
+async function updateLiveLinks(force){
+  if (!liveLinksOn) return;
+  const pos = liveLinkPos();
+  if (!pos) return;
+  drawLiveLinks(); // line endpoints follow you instantly
+  if (!force && liveLinkLastPos && haversineKm(pos.lat,pos.lng,liveLinkLastPos.lat,liveLinkLastPos.lng) < 0.05 && Date.now()-liveLinkLastTime < 5000) return;
+  if (liveLinkBusy){ liveLinkPending = true; return; }
+  liveLinkBusy = true;
+  try{
+    const prof = getVehicleProfile();
+    const thr = prof.rxSensitivityDbm + prof.fadeMarginDb - prof.antGainDbi + prof.cableLossDb;
+    const radios = nodes.filter(function(n){ return n.type==='radio'; });
+    const pts = [{lat:pos.lat,lng:pos.lng}];
+    const jobs = [];
+    radios.forEach(function(r){
+      const dKm = Math.max(haversineKm(r.lat,r.lng,pos.lat,pos.lng), 0.02);
+      if (dKm > 150) return;
+      const gi = pts.length; pts.push({lat:r.lat,lng:r.lng});
+      const mi = pts.length;
+      for (let s=1;s<LIVE_LINK_STEPS;s++){ const t=s/LIVE_LINK_STEPS; pts.push({ lat:r.lat+(pos.lat-r.lat)*t, lng:r.lng+(pos.lng-r.lng)*t }); }
+      jobs.push({ r, dKm, gi, mi });
+    });
+    const elevs = await batchElevations(pts);
+    const res = [];
+    jobs.forEach(function(j){
+      const prx = predictLinkDbm({
+        eirp: eirpDbm(j.r), freqMHz: j.r.freqMHz, dKm: j.dKm,
+        txGround: elevs[j.gi], txAgl: j.r.heightAglM!=null?j.r.heightAglM:2,
+        rxGround: elevs[0], rxAgl: prof.heightAglM!=null?prof.heightAglM:2.5,
+        midGrounds: elevs.slice(j.mi, j.mi + LIVE_LINK_STEPS - 1)
+      });
+      if (prx >= thr) res.push({ node:j.r, prx, margin: prx-thr, dKm:j.dKm });
+    });
+    res.sort(function(a,b){ return b.prx-a.prx; });
+    liveLinkResults = res;
+    liveLinkLastPos = { lat:pos.lat, lng:pos.lng }; liveLinkLastTime = Date.now();
+    drawLiveLinks();
+  } finally {
+    liveLinkBusy = false;
+    if (liveLinkPending){ liveLinkPending = false; updateLiveLinks(true); }
+  }
+}
+document.getElementById('chk-live-links').addEventListener('change', function(e){ setLiveLinks(e.target.checked); });
+document.getElementById('btn-live-test').addEventListener('click', function(){
+  if (!liveLinksOn) setLiveLinks(true);
+  mode = 'live-test';
+  document.querySelectorAll('.mode-btn').forEach(function(b){ b.classList.remove('active'); });
+  document.getElementById('crosshair-hint').textContent = 'CLICK MAP TO SET TEST POSITION';
+  document.getElementById('crosshair-hint').style.display = 'block';
+  toast('Click the map where you want to test from');
+});
+['veh-freq','veh-power','veh-gain','veh-height','veh-cable','veh-sens','veh-fade'].forEach(function(id){
+  const el = document.getElementById(id); if (el) el.addEventListener('change', function(){ if (liveLinksOn) updateLiveLinks(true); });
+});
+
+/* =========================================================================
    LIVE GPS POSITION
    ========================================================================= */
 let userPosition = null; // {lat,lng,accuracy}
@@ -2648,6 +2894,7 @@ function startGpsWatch(){
       userAccuracyCircle.setRadius(userPosition.accuracy);
     }
     updateAlignment();
+    if (liveLinksOn) updateLiveLinks();
     if (currentRightTab==='align') renderAlignTowerList();
     if (pendingGpsOriginRequest){ pendingGpsOriginRequest = false; setRouteOrigin(userPosition, 'My GPS position'); }
   }, function(err){
